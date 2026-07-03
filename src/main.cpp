@@ -7,7 +7,7 @@ const char *WIFI_SSID = "ASEM Training";
 const char *WIFI_PASS = "Class@Asem";
 
 #ifndef DEVICE_DEVELOPER_ID
-#define DEVICE_DEVELOPER_ID "deviceDefault@YOUR_USER_ID"
+#define DEVICE_DEVELOPER_ID "Test@harizhakim85"
 #endif
 
 #ifndef DEVICE_ACCESS_TOKEN
@@ -36,7 +36,8 @@ void publishLedState(bool on) {
 
   char payload[160];
   serializeJson(doc, payload);
-  mqtt.publish(streamTopic().c_str(), payload);
+  bool sent = mqtt.publish(streamTopic().c_str(), payload);
+  Serial.printf("[mqtt] publish led=%s %s\n", on ? "on" : "off", sent ? "ok" : "failed");
 }
 
 bool readTextCommand(const String &command, bool &on) {
@@ -68,14 +69,17 @@ bool readCommand(JsonVariantConst value, bool &on) {
   return value.is<const char *>() && readTextCommand(String(value.as<const char *>()), on);
 }
 
-void onMqttMessage(char *, byte *payload, unsigned int length) {
+void onMqttMessage(char *topic, byte *payload, unsigned int length) {
+  String message((const char *)payload, length);
+  Serial.printf("[mqtt] message topic=%s payload=%s\n", topic, message.c_str());
+
   JsonDocument doc;
   DeserializationError error = deserializeJson(doc, payload, length);
 
   bool on;
   if (error) {
-    String command((const char *)payload, length);
-    if (!readTextCommand(command, on)) {
+    if (!readTextCommand(message, on)) {
+      Serial.println("[mqtt] ignored: expected on/off, 1/0, true/false, or JSON with led/state/value/command");
       return;
     }
   } else if (!readCommand(doc["led"], on) &&
@@ -83,27 +87,36 @@ void onMqttMessage(char *, byte *payload, unsigned int length) {
              !readCommand(doc["value"], on) &&
              !readCommand(doc["command"], on) &&
              !readCommand(doc["data"]["led"], on)) {
+    Serial.println("[mqtt] ignored: JSON has no supported command field");
     return;
   }
 
   digitalWrite(LED_PIN, on ? HIGH : LOW);
+  Serial.printf("[gpio] GPIO %d -> %s\n", LED_PIN, on ? "HIGH" : "LOW");
   publishLedState(on);
 }
 
 void connectWifi() {
+  Serial.printf("[wifi] connecting to %s", WIFI_SSID);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   while (WiFi.status() != WL_CONNECTED) {
+    Serial.print(".");
     delay(500);
   }
+  Serial.printf("\n[wifi] connected ip=%s\n", WiFi.localIP().toString().c_str());
 }
 
 void connectMqtt() {
   while (!mqtt.connected()) {
     String clientId = "esp32-" + String((uint32_t)ESP.getEfuseMac(), HEX);
+    Serial.printf("[mqtt] connecting to %s:%d client=%s\n", MQTT_HOST, MQTT_PORT, clientId.c_str());
     if (mqtt.connect(clientId.c_str(), DEVICE_ACCESS_TOKEN, DEVICE_ACCESS_TOKEN)) {
-      mqtt.subscribe(rpcTopic().c_str());
+      Serial.println("[mqtt] connected");
+      bool subscribed = mqtt.subscribe(rpcTopic().c_str());
+      Serial.printf("[mqtt] subscribe %s %s\n", rpcTopic().c_str(), subscribed ? "ok" : "failed");
       publishLedState(digitalRead(LED_PIN) == HIGH);
     } else {
+      Serial.printf("[mqtt] failed state=%d retrying\n", mqtt.state());
       delay(3000);
     }
   }
